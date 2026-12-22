@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import sqlite3
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -103,6 +102,7 @@ class Service(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def log_request(self, *args):
         pass
@@ -135,8 +135,8 @@ class Handler(BaseHTTPRequestHandler):
         method = self.command
         if method == "GET" and path == "/health":
             return 200, {"healthy": True}
-        # Buffer the network body before acquiring a write transaction. Decode it
-        # only after checking the caller and the path, as required by the API.
+        # Read the body before taking the write lock. Report parsing errors only
+        # after checking the caller and path.
         if method == "POST":
             try:
                 self.payload = self.json_body()
