@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Exposure | Operations</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5f0;color:#182b2a;font:16px/1.5 system-ui,sans-serif}header{padding:1rem max(5vw,24px);border-bottom:1px solid #c9d0c8;background:#173b36;color:white;font-size:1.25rem;font-weight:650}main{width:min(1160px,90%);margin:3rem auto}h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.1}h1{font-size:clamp(2.5rem,6vw,4.2rem);margin:0 0 1.6rem}h2{font-size:2rem;margin:0}form,.bar{display:flex;align-items:end;gap:.7rem;flex-wrap:wrap}label{display:grid;gap:.3rem;font-size:.9rem}input,button,select{border:1px solid #a6b5ae;border-radius:4px;background:#fff;color:inherit;font:inherit;padding:.55rem .85rem}button{cursor:pointer;font-weight:600}button[type=submit]{background:#19624e;color:white;border-color:#19624e}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #efad35}#error{color:#802828}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));border-block:1px solid #bac8bc;margin:2rem 0 3rem;padding:1rem 0;gap:1rem}dt{color:#485b54;font-size:.86rem}dd{font:2.1rem/1.4 Georgia,serif;margin:0;overflow-wrap:anywhere}.bar{align-items:center;justify-content:space-between;margin-bottom:1rem}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;background:white;text-align:left;font-size:.9rem}th,td{padding:.7rem .75rem;border-bottom:1px solid #dce2dc;white-space:nowrap}th{background:#e7ede7;color:#344b43}td:last-child{font-weight:600}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>Exposure</header>
+<main>
+<h1>Fleet overview</h1>
+<form id="signin">
+<label>Ops token<input type="text" data-testid="dashboard-token" id="token" autocomplete="off" spellcheck="false"></label>
+<button type="submit" data-testid="dashboard-open">Open dashboard</button>
+<button type="button" id="refresh" data-testid="dashboard-refresh" hidden>Refresh</button>
+</form>
+<p id="error" role="alert" data-testid="dashboard-error" hidden></p>
+<section id="fleet" hidden>
+<dl id="metrics"></dl>
+<div class="bar"><h2>Open exposures</h2>
+<label>Ecosystem<select id="eco" data-testid="exposures-ecosystem"><option value="">All ecosystems</option><option>plain</option><option>wren</option><option>heron</option><option>crane</option></select></label></div>
+<div class="scroll"><table><thead><tr><th>Deployment</th><th>Advisory</th><th>Package</th><th>Version</th><th>Fix by day</th><th>State</th></tr></thead><tbody id="rows" data-testid="exposures"></tbody></table></div>
+<p id="empty" hidden>No open exposures match this filter.</p>
+</section>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const fields = {day:"Day",open_exposures:"Open exposures",overdue:"Overdue",exploited_open:"Exploited",risk:"Risk"};
+let request = 0;
+let activeToken = "";
+function node(tag, text, testId) {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  if (testId) n.dataset.testid = testId;
+  return n;
+}
+async function read(path, token) {
+  const res = await fetch(path, {headers:{Authorization:"Bearer " + token}, cache:"no-store"});
+  if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? "Enter a valid ops token to view the fleet." : "The fleet could not be loaded.");
+  // Preserve the decimal text of days and weights larger than a JavaScript safe integer.
+  const text = await res.text();
+  return JSON.parse(text.replace(/"(?:[^"\\]|\\.)*"|-?[0-9]+/g, item => item.startsWith('"') ? item : '"' + item + '"'));
+}
+async function load(token) {
+  const current = ++request;
+  el("error").hidden = true;
+  el("fleet").hidden = true;
+  try {
+    const query = new URLSearchParams({limit:"50"});
+    if (el("eco").value) query.set("ecosystem",el("eco").value);
+    const [summary, page] = await Promise.all([read("/summary",token),read("/exposures?" + query,token)]);
+    if (current !== request) return;
+    activeToken = token;
+    const metrics = Object.entries(fields).map(([key,label]) => {
+      const pair = document.createElement("div");
+      pair.append(node("dt",label),node("dd",summary[key],"summary-" + key.replaceAll("_","-")));
+      return pair;
+    });
+    el("metrics").replaceChildren(...metrics);
+    const rows = page.exposures.map(e => {
+      const id = "exposure-" + e.deployment_id + "/" + e.advisory_id;
+      const row = node("tr","",id);
+      row.append(node("td",e.deployment_id),node("td",e.advisory_id),
+        node("td",e.ecosystem+" "+e.package,id+"-package"),node("td",e.version,id+"-version"),
+        node("td",e.fix_by,id+"-due"),node("td",e.exploited ? "exploited" : e.overdue ? "overdue" : "open",id+"-state"));
+      return row;
+    });
+    el("rows").replaceChildren(...rows);
+    el("empty").hidden = rows.length !== 0;
+    el("fleet").hidden = false;
+    el("refresh").hidden = false;
+  } catch (error) {
+    if (current !== request) return;
+    el("rows").replaceChildren();
+    el("metrics").replaceChildren();
+    el("refresh").hidden = true;
+    el("error").textContent = error.message;
+    el("error").hidden = false;
+  }
+}
+el("signin").addEventListener("submit", e => { e.preventDefault(); load(el("token").value); });
+el("refresh").addEventListener("click", () => load(activeToken));
+el("eco").addEventListener("change", () => load(activeToken));
+</script>
+</body>
+</html>
