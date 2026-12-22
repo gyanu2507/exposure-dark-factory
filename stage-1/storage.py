@@ -37,8 +37,10 @@ def initialize(path):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='clock'").fetchone():
             db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + domain.SCHEMA +
                              "\n; INSERT INTO clock VALUES ('0'); COMMIT;")
+        db.execute("CREATE TABLE IF NOT EXISTS generation (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)")
+        db.execute("INSERT OR IGNORE INTO generation VALUES (1,0)")
         return tuple(r[0] for r in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            "SELECT name FROM sqlite_master WHERE type='table' AND name != 'generation' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ))
     finally:
         db.close()

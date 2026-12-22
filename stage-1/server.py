@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -78,6 +79,7 @@ def mutation(db, op, ident, path, caller, key, b, day):
             status, response = storage.rotate(db, b)
         else:
             status, response = domain.write(db, op, ident, b)
+        db.execute("UPDATE generation SET revision=revision+1")
         if b["day"] > day:
             db.execute("UPDATE clock SET day=?", (str(b["day"]),))
     except Fault as e:
@@ -98,6 +100,21 @@ def unique_fields(pairs):
 class Service(ThreadingHTTPServer):
     request_queue_size = 128
     daemon_threads = True
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.summary_lock = threading.Lock()
+        self.summary_revision = None
+        self.summary_result = None
+
+    def summary(self, db, day):
+        # Both reads use the request's SQLite snapshot, including during reset.
+        revision = db.execute("SELECT revision FROM generation").fetchone()[0]
+        with self.summary_lock:
+            if revision != self.summary_revision:
+                self.summary_result = domain.read(db, "summary", None, {}, None, day)
+                self.summary_revision = revision
+            return self.summary_result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -153,6 +170,7 @@ class Handler(BaseHTTPRequestHandler):
             require(not self.invalid_body)
             fn = storage.reset if path.endswith("/reset") else storage.import_state
             fn(db, self.server.tables, self.payload)
+            db.execute("UPDATE generation SET revision=revision+1")
             return 204, None
         caller = caller_for(db, self.headers.get("Authorization"))
         role = caller.split("/", 1)[0]
@@ -175,6 +193,8 @@ class Handler(BaseHTTPRequestHandler):
                 keys = self.headers.get_all("Idempotency-Key", [])
                 key = keys[0] if len(keys) == 1 else None
                 return mutation(db, op, ident, path, caller, key, self.payload, day)
+            if op == "summary":
+                return 200, self.server.summary(db, day)
             filters = exposure_filters(db, target.query, team) if op == "exposures" else {}
             return 200, domain.read(db, op, ident, filters, team, day)
         raise Fault(404, "not_found")
