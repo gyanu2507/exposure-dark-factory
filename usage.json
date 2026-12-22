@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/gyanu/Documents/ChatGPT/linkedin/dark-factory/band-work",
+  "sessions": 3,
+  "models": {
+    "gpt-6.2-astra": {
+      "input": 418416,
+      "cache_write": 0,
+      "cache_read": 30659620,
+      "output": 90838,
+      "first": "2026-12-22T16:12:05.488Z",
+      "last": "2026-12-22T16:42:37.053Z",
+      "sessions": 3
+    }
+  }
+}
