@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -61,10 +62,9 @@ def exposure_filters(db, query, team):
     return filters
 
 
-def mutation(db, op, ident, path, caller, key, b, day):
+def mutation(db, op, ident, path, caller, key, b, canonical, day):
     common.body(op, b)
     require(key is not None and 1 <= len(key) <= 200)
-    canonical = encode(b)
     row = db.execute("SELECT * FROM replies WHERE caller=? AND key=?", (caller, key)).fetchone()
     if row:
         if path != row["path"] or canonical != row["body"]:
@@ -135,13 +135,14 @@ class Handler(BaseHTTPRequestHandler):
             super().finish()
 
     def json_body(self):
+        self.raw_body = b""
         require(self.headers.get("Transfer-Encoding") is None)
         length = self.headers.get("Content-Length", "")
         require(re.fullmatch(r"[0-9]+", length))
         try:
-            raw = self.rfile.read(int(length))
-            return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields,
-                              parse_constant=lambda _: require(False))
+            self.raw_body = self.rfile.read(int(length))
+            return json.loads(self.raw_body.decode("utf-8"), object_pairs_hook=unique_fields,
+                              parse_float=lambda _: require(False), parse_constant=lambda _: require(False))
         except (ValueError, OverflowError, RecursionError) as e:
             raise Fault(422, "validation_failed") from e
 
@@ -179,25 +180,43 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(pattern, path)
             if verb != method or not match:
                 continue
-            if role not in roles:
-                raise Fault(403, "forbidden")
             ident = match.group(1) if match.groups() else None
-            if ident is not None:
-                if path.startswith("/deployments/"):
-                    check_deployment(db, ident, team)
-                elif not db.execute("SELECT 1 FROM advisories WHERE advisory_id=?", (ident,)).fetchone():
-                    raise Fault(404, "not_found")
-            day = int(db.execute("SELECT day FROM clock").fetchone()[0])
             if method == "POST":
-                require(not self.invalid_body)
                 keys = self.headers.get_all("Idempotency-Key", [])
-                key = keys[0] if len(keys) == 1 else None
-                return mutation(db, op, ident, path, caller, key, self.payload, day)
+                key = keys[0] if len(keys) == 1 and 1 <= len(keys[0]) <= 200 else None
+                if self.invalid_body:
+                    canonical = "raw:" + hashlib.sha256(self.raw_body).hexdigest()
+                else:
+                    canonical = encode(self.payload)
+                try:
+                    self.check_access(path, ident, team, role, roles)
+                    require(not self.invalid_body)
+                    day = int(db.execute("SELECT day FROM clock").fetchone()[0])
+                    return mutation(db, op, ident, path, caller, key, self.payload, canonical, day)
+                except Fault as e:
+                    if key is not None:
+                        # A refusal before replay lookup still binds an unused key.
+                        # Later validation failures cannot overwrite its first response.
+                        db.execute("INSERT INTO replies VALUES (?,?,?,?,?,?) "
+                                   "ON CONFLICT(caller,key) DO NOTHING",
+                                   (caller, key, path, canonical, e.status, encode(e.body())))
+                    return e.status, e.body()
+            self.check_access(path, ident, team, role, roles)
+            day = int(db.execute("SELECT day FROM clock").fetchone()[0])
             if op == "summary":
                 return 200, self.server.summary(db, day)
             filters = exposure_filters(db, target.query, team) if op == "exposures" else {}
             return 200, domain.read(db, op, ident, filters, team, day)
         raise Fault(404, "not_found")
+
+    def check_access(self, path, ident, team, role, roles):
+        if role not in roles:
+            raise Fault(403, "forbidden")
+        if ident is not None:
+            if path.startswith("/deployments/"):
+                check_deployment(self.db, ident, team)
+            elif not self.db.execute("SELECT 1 FROM advisories WHERE advisory_id=?", (ident,)).fetchone():
+                raise Fault(404, "not_found")
 
     def handle_api(self):
         try:
